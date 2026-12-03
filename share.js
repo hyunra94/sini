@@ -59,7 +59,8 @@ export function enter() { load(); }
 const won = n => (Number(n) || 0).toLocaleString('ko-KR') + '원';
 const me = () => SH.info?.me?.name || '';
 // 서버는 공유 앱 주인을 '관리자'라고 보낸다. 화면에는 주인의 이름(ownerName)으로 보여 준다. 서버로 보낼 때는 원래 값을 그대로 쓴다.
-const nm = x => x === '관리자' && SH.info?.ownerName ? SH.info.ownerName : x || '';
+const HALF = '반반';  // 가계부 '누구 몫'에서 똑같이 나누는 값
+const nm = x =>x === '관리자' && SH.info?.ownerName ? SH.info.ownerName : x || '';
 const mine = it => it.owner === me() || it.author === me();
 const who = it => it.owner === me() ? 'me' : 'ot';  // 내 것은 장미색, 다른 사람 것은 초록
 const onDay = (it, d) => it.date <= d && d <= (it.endDate || it.date);
@@ -99,18 +100,29 @@ function viewMoneySeg() {
   const x = SH.exp, [y, m] = SH.month.split('-').map(Number);
   const nav = `<div class="row mnav"><button class="icon-btn" data-act="shPrev" aria-label="이전 달">‹</button><h2>${y}년 ${m}월</h2><button class="icon-btn" data-act="shNext" aria-label="다음 달">›</button></div>`;
   if (!x || x.month !== SH.month) return nav + '<div class="card"><p class="empty">불러오는 중…</p></div>';
-  const people = SH.info.people?.length ? SH.info.people : Object.keys(x.byOwner || {}), share = people.length ? x.total / people.length : 0;
+  const people = SH.info.people?.length ? SH.info.people : Object.keys(x.byOwner || {});
+  const recs = [...(x.records || [])].sort((a, b) => b.date.localeCompare(a.date));
+  // 몫: 한 사람 몫이면 그 사람이 전부, 반반(또는 안 적음)이면 똑같이 나눈다
+  const due = Object.fromEntries(people.map(p => [p, 0]));
+  for (const r of recs) {
+    if (people.includes(r.share)) due[r.share] += r.amount;
+    else for (const p of people) due[p] += r.amount / people.length;
+  }
+  if (x.byShare) for (const p of people) due[p] = x.byShare[p] || 0;
+  const diffs = people.map(p => [p, Math.round(x.balance?.[p] ?? (x.byOwner?.[p] || 0) - due[p])]);
   const settle = people.map(p => {
-    const paid = x.byOwner?.[p] || 0, df = Math.round(paid - share);
-    return `<div class="adh"><div class="row"><b>${C.esc(nm(p))}</b><span class="sp"></span><span>${won(paid)} <small>${!x.total || !df ? '' : df > 0 ? `${won(df)} 더 냄` : `${won(-df)} 덜 냄`}</small></span></div>
+    const paid = x.byOwner?.[p] || 0;
+    return `<div class="adh"><div class="row"><b>${C.esc(nm(p))}</b><span class="sp"></span><span>${won(paid)} 냄 <small>몫 ${won(Math.round(due[p]))}</small></span></div>
       <div class="bar ${p === me() ? 'me' : ''}"><i style="width:${x.total ? paid / x.total * 100 : 0}%"></i></div></div>`;
   }).join('');
-  const recs = [...(x.records || [])].sort((a, b) => b.date.localeCompare(a.date));
+  const giver = diffs.find(d => d[1] < 0), taker = diffs.find(d => d[1] > 0);
+  const result = !x.total ? '' : people.length === 2 && giver && taker ? `<b>${C.esc(nm(giver[0]))}</b> → <b>${C.esc(nm(taker[0]))}</b> ${won(taker[1])} 주면 맞아요.`
+    : diffs.every(d => !d[1]) ? '서로 주고받을 돈이 없어요.' : diffs.filter(d => d[1]).map(d => `${C.esc(nm(d[0]))} ${won(Math.abs(d[1]))} ${d[1] > 0 ? '받기' : '주기'}`).join(' · ');
   return `<div class="sh-split"><div class="stack">${nav}
-    <section class="card"><div class="sum" style="margin-bottom:14px"><div><span class="k">이번 달 합계</span><b>${won(x.total)}</b></div><div><span class="k">한 사람 몫</span><b>${won(Math.round(share))}</b></div></div>
-      ${settle}<p style="margin-top:12px"><small>똑같이 나눴을 때의 차이예요. 참고용으로만 봐 주세요.</small></p></section></div>
+    <section class="card"><div class="sum" style="margin-bottom:14px"><div><span class="k">이번 달 합계</span><b>${won(x.total)}</b></div></div>
+      ${settle}<p style="margin-top:12px">${result}</p><p style="margin-top:6px"><small>기록마다 적은 '누구 몫'으로 계산했어요. 참고용으로만 봐 주세요.</small></p></section></div>
     <section>${recs.length ? recs.map(r => `<button class="med" data-act="shEditExp" data-id="${C.esc(r.id)}"><span class="ico ${who(r)}">${C.svg('wallet')}</span>
-      <span class="nm">${C.esc(r.title)}<small>${C.esc([C.md(r.date), nm(r.owner), r.category].filter(Boolean).join(' · '))}</small></span><b class="amt">${won(r.amount)}</b>${mine(r) ? '' : `<span class="lk">${C.svg('lock-simple', 'regular')}</span>`}</button>`).join('')
+      <span class="nm">${C.esc(r.title)}<small>${C.esc([C.md(r.date), r.kind, r.place, nm(r.owner) + ' 냄', (people.includes(r.share) ? nm(r.share) : HALF) + ' 몫'].filter(Boolean).join(' · '))}</small></span><b class="amt">${won(r.amount)}</b>${mine(r) ? '' : `<span class="lk">${C.svg('lock-simple', 'regular')}</span>`}</button>`).join('')
       : '<div class="card"><p class="empty">이 달은 아직 기록이 없어요.</p></div>'}</section></div>`;
 }
 function viewAsSeg() {
@@ -139,8 +151,10 @@ function renderSheet() {
     ? `<label class="f">내용</label><input type="text" data-sf="title" value="${e(f.title)}" placeholder="예: 장보기, 관리비" maxlength="100">
        <div class="two"><div><label class="f">날짜</label><input type="date" data-sf="date" value="${e(f.date)}"></div>
        <div><label class="f">금액 (원)</label><input type="number" inputmode="numeric" min="1" step="1" data-sf="amount" value="${e(f.amount)}" placeholder="0"></div></div>
-       ${(SH.info.categories || []).length > 1 ? `<label class="f">분류</label><div class="chips">${chips('shCat', SH.info.categories, f.category)}</div>` : ''}
-       <label class="f">낸 사람</label><div class="chips">${chips('shOwner', people, f.owner)}</div>`
+       <label class="f">장소 (선택)</label><input type="text" data-sf="place" value="${e(f.place)}" placeholder="예: 이마트, 동네 약국" maxlength="100">
+       ${(SH.info.expenseKinds || []).length ? `<label class="f">카테고리</label><div class="chips">${chips('shCat', SH.info.expenseKinds, f.kind)}</div>` : ''}
+       <label class="f">낸 사람</label><div class="chips">${chips('shOwner', people, f.owner)}</div>
+       ${people.length > 1 ? `<label class="f">누구 몫</label><div class="chips">${chips('shShare', [...people, HALF], f.share)}</div>` : ''}`
     : `<label class="f">종류</label><div class="chips">${chips('shKind', KINDS, f.kind)}</div>
        <label class="f">제목</label><input type="text" data-sf="title" value="${e(f.title)}" placeholder="${f.kind === '하자·AS' ? '예: 보일러 점검, 세탁기 수리' : '예: 가족 저녁, 병원'}" maxlength="100">
        <div class="two"><div><label class="f">날짜</label><input type="date" data-sf="date" value="${e(f.date)}"></div>
@@ -157,7 +171,7 @@ function edit(list, id, type) {
   const it = (list || []).find(x => x.id === id);
   if (!it) return;
   if (!mine(it)) return C.toast(`${nm(it.owner || it.author) || '다른 사람'} 님이 쓴 항목이라 볼 수만 있어요`);
-  openSheet(type === 'e' ? { type, id, title: it.title, date: it.date, amount: it.amount, category: it.category, owner: it.owner }
+  openSheet(type === 'e' ? { type, id, title: it.title, date: it.date, amount: it.amount, category: it.category, kind: it.kind || '', owner: it.owner, place: it.place || '', share: (SH.info.people || []).includes(it.share) ? it.share : HALF }
     : { type, id, title: it.title, date: it.date, time: it.time || '', endDate: it.endDate || '', kind: it.kind || '일정', memo: it.memo || '', owner: it.owner });
 }
 function moveMonth(n) {
@@ -175,7 +189,7 @@ export const actions = {
   shPick: e => { SH.date = e.d; if (e.d.slice(0, 7) !== SH.month) { SH.month = e.d.slice(0, 7); load(); } },
   shAdd: () => {
     const today = C.todayStr(), inMonth = SH.month === today.slice(0, 7) ? today : SH.month + '-01';
-    if (SH.seg === 'money') openSheet({ type: 'e', id: null, title: '', date: inMonth, amount: '', category: SH.info.categories?.[0] || '', owner: me() });
+    if (SH.seg === 'money') openSheet({ type: 'e', id: null, title: '', date: inMonth, amount: '', category: SH.info.categories?.[0] || '', kind: '', owner: me(), place: '', share: HALF });
     else openSheet({ type: 's', id: null, title: '', date: SH.seg === 'cal' ? SH.date : today, time: '', endDate: '', kind: SH.seg === 'as' ? '하자·AS' : '일정', memo: '', owner: me() });
   },
   shEdit: e => edit(SH.items, e.id, 's'),
@@ -183,7 +197,8 @@ export const actions = {
   shEditExp: e => edit(SH.exp?.records, e.id, 'e'),
   shKind: e => { SH.form.kind = e.v; renderSheet(); },
   shOwner: e => { SH.form.owner = e.v; renderSheet(); },
-  shCat: e => { SH.form.category = e.v; renderSheet(); },
+  shCat: e => { SH.form.kind = SH.form.kind === e.v ? '' : e.v; renderSheet(); },
+  shShare: e => { SH.form.share = e.v; renderSheet(); },
   shClose: () => closeSheet(),
   shSave: async () => {
     const f = SH.form, title = (f.title || '').trim();
@@ -194,7 +209,7 @@ export const actions = {
     if (f.type === 'e') {
       const amount = Number(f.amount);
       if (!Number.isInteger(amount) || amount <= 0) return C.toast('금액을 숫자로 적어주세요');
-      path = '/api/expenses'; body = { title, date: f.date, amount, category: f.category, owner: f.owner };
+      path = '/api/expenses'; body = { title, date: f.date, amount, category: f.category, owner: f.owner, place: (f.place || '').trim().slice(0, 100), kind: f.kind || '', share: f.share || HALF };
     } else {
       if (f.endDate && f.endDate < f.date) return C.toast('끝나는 날이 시작하는 날보다 빨라요');
       path = '/api/schedules'; body = { title, date: f.date, time: f.time || '', endDate: f.endDate || '', kind: f.kind, memo: (f.memo || '').slice(0, 2000), owner: f.owner };
